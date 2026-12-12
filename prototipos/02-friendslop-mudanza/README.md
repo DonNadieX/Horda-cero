@@ -22,3 +22,11 @@ Puerto UDP 7777 (en internet hay que abrirlo en el router, o usar una VPN tipo R
 Pruebas sin ventana: anfitrión `godot --headless -- --host --bot --quit=30`, cliente `godot --headless -- --join=127.0.0.1 --bot --quit=26`.
 
 Prueba de asignación de dispositivos: `godot --headless -- --host --devtest`. Varios bots locales: `--host --bots=3`.
+
+## Reglas (versión de puntos)
+- Sin cuenta atrás. Cada mueble da puntos (etiqueta sobre él): sofá 40, nevera 50, piano 90, colchón 20, tele 14, silla 8, cajas 6. Los pequeños suman solo ~23% del total, así que no basta con llevar cajas.
+- Los puntos se dan al entrar el mueble en la zona verde del camión, a quien lo estaba sujetando (si varios, se reparten). Si entra lanzado o empujado, al jugador más cercano.
+- La partida termina cuando están los 8 muebles dentro a la vez; gana quien tenga más puntos. R (anfitrión) repite.
+- Un jugador solo puede llevar cualquier mueble: sofá ~3 m/s, nevera ~1,7, piano ~1 m/s (arrastrándolo, con esfuerzo). Entre dos se levantan y van más rápido.
+- Física: golpes fuertes (empujón, barra, mueble lanzado) tumban al cubo ~1 s; empujón con mueble en las manos = lanzarlo; trampolines rosas; rebotes.
+- Pruebas: `--dragtest [--dragn=2]` (cuánto mueve cada mueble), `--scoretest` (reparto de puntos), `--devtest` (dispositivos).

@@ -9,21 +9,19 @@ const DEV_KB_B := -2
 const PORT := 7777
 const MAX_CLIENTS := 3
 const VOID_Y := -12.0
-const ROUND_TIME := 240.0
-const TARGET_VALUE := 12
-const GRIP_MAX := 170.0
+const PADS := [Vector3(7, 0.06, -10), Vector3(-7, 0.06, -10)]   # trampolines
 const ZONE_CENTER := Vector3(0, 3.5, -56)
 const ZONE_HALF := Vector3(5.0, 2.5, 4.0)
 
 const ITEM_DEFS := [
-	{"name": "SOFÁ", "size": Vector3(3.0, 1.0, 1.2), "mass": 24.0, "value": 3, "color": Color(0.85, 0.45, 0.2)},
-	{"name": "NEVERA", "size": Vector3(1.1, 2.0, 1.1), "mass": 28.0, "value": 4, "color": Color(0.8, 0.85, 0.9)},
-	{"name": "PIANO", "size": Vector3(3.2, 1.4, 1.2), "mass": 45.0, "value": 6, "color": Color(0.25, 0.25, 0.3)},
-	{"name": "CAJA", "size": Vector3(0.9, 0.9, 0.9), "mass": 4.0, "value": 1, "color": Color(0.7, 0.55, 0.3)},
-	{"name": "CAJA", "size": Vector3(0.9, 0.9, 0.9), "mass": 4.0, "value": 1, "color": Color(0.7, 0.55, 0.3)},
-	{"name": "TELE", "size": Vector3(1.6, 1.0, 0.25), "mass": 5.0, "value": 2, "color": Color(0.15, 0.4, 0.8)},
-	{"name": "COLCHÓN", "size": Vector3(2.2, 0.35, 1.6), "mass": 9.0, "value": 2, "color": Color(0.9, 0.9, 0.75)},
-	{"name": "SILLA", "size": Vector3(0.8, 1.1, 0.8), "mass": 3.0, "value": 1, "color": Color(0.6, 0.35, 0.2)},
+	{"name": "SOFÁ", "size": Vector3(3.0, 1.0, 1.2), "mass": 24.0, "points": 40, "color": Color(0.85, 0.45, 0.2)},
+	{"name": "NEVERA", "size": Vector3(1.1, 2.0, 1.1), "mass": 28.0, "points": 50, "color": Color(0.8, 0.85, 0.9)},
+	{"name": "PIANO", "size": Vector3(3.2, 1.4, 1.2), "mass": 45.0, "points": 90, "color": Color(0.25, 0.25, 0.3)},
+	{"name": "CAJA", "size": Vector3(0.9, 0.9, 0.9), "mass": 4.0, "points": 6, "color": Color(0.7, 0.55, 0.3)},
+	{"name": "CAJA", "size": Vector3(0.9, 0.9, 0.9), "mass": 4.0, "points": 6, "color": Color(0.7, 0.55, 0.3)},
+	{"name": "TELE", "size": Vector3(1.6, 1.0, 0.25), "mass": 5.0, "points": 14, "color": Color(0.15, 0.4, 0.8)},
+	{"name": "COLCHÓN", "size": Vector3(2.2, 0.35, 1.6), "mass": 9.0, "points": 20, "color": Color(0.9, 0.9, 0.75)},
+	{"name": "SILLA", "size": Vector3(0.8, 1.1, 0.8), "mass": 3.0, "points": 8, "color": Color(0.6, 0.35, 0.2)},
 ]
 const ITEM_POS := [
 	Vector3(-6, 1.0, -2), Vector3(5, 1.2, -4), Vector3(0, 1.0, -8), Vector3(-3, 0.8, 1),
@@ -37,8 +35,13 @@ class Body:
 	var home: Transform3D
 	var is_player: bool = false
 	var half: Vector3 = Vector3.ONE * 0.5
-	var value: int = 0
+	var points: int = 0
+	var scored: bool = false
+	var nh: int = 0
+	var nh_prev: int = 0
+	var holders: Dictionary = {}     # hueco del jugador -> ultimo instante en que lo sujeto
 	var label: String = ""
+	var tag3d: Label3D
 	var target: Transform3D
 	var has_target: bool = false
 
@@ -61,6 +64,9 @@ class Pl:
 	var device: int = -100       # -1 teclado 1, -2 teclado 2, >=0 mando
 	var lost: bool = false       # su mando se desconecto
 	var is_bot: bool = false
+	var stun: float = 0.0        # tumbado por un golpe fuerte
+	var prev_v: Vector3 = Vector3.ZERO
+	var regrab_cd: float = 0.0
 	var bjump: float = 0.0
 	var bgrab: float = 0.0
 
@@ -78,8 +84,15 @@ var snaps_sent: int = 0
 var snaps_got: int = 0
 
 # estado de partida (autoridad: anfitrion)
-var time_left: float = ROUND_TIME
-var delivered: int = 0
+var scores: PackedInt32Array = PackedInt32Array([0, 0, 0, 0])
+var in_zone: int = 0
+var scored_mask: int = 0
+var grip_lift: float = 380.0     # fuerza vertical maxima de un agarre
+var grip_pull: float = 300.0     # fuerza horizontal maxima de un agarre
+var dragn: int = 1
+var forced_input: Variant = null
+var dragtest: bool = false
+var scoretest: bool = false
 var state: String = "play"   # play | won | lost
 var msg: String = ""
 var msg_t: float = 0.0
@@ -96,7 +109,6 @@ var ui: CanvasLayer
 var menu: Control
 var ip_edit: LineEdit
 var lbl_info: Label
-var lbl_time: Label
 var lbl_banner: Label
 var lbl_net: Label
 var lbl_end: Label
@@ -136,6 +148,16 @@ func _ready() -> void:
 			bots_n = int(a.get_slice("=", 1))
 		elif a == "--devtest":
 			devtest = true
+		elif a == "--dragtest":
+			dragtest = true
+		elif a == "--scoretest":
+			scoretest = true
+		elif a.begins_with("--grip="):
+			grip_lift = float(a.get_slice("=", 1))
+		elif a.begins_with("--pull="):
+			grip_pull = float(a.get_slice("=", 1))
+		elif a.begins_with("--dragn="):
+			dragn = int(a.get_slice("=", 1))
 		elif a.begins_with("--quit="):
 			quit_at = float(a.get_slice("=", 1))
 		elif a.begins_with("--shots="):
@@ -162,6 +184,10 @@ func _host() -> void:
 	_set_net("Anfitrión · amigos online: tu IP y puerto %d" % PORT)
 	if devtest:
 		_run_devtest.call_deferred()
+	if dragtest:
+		_run_dragtest.call_deferred()
+	if scoretest:
+		_run_scoretest.call_deferred()
 	if bot and bots_n == 0:
 		bots_n = 1
 	for i in bots_n:
@@ -264,7 +290,7 @@ func _make_player_visual(peer: int, slot: int) -> void:
 	b.is_player = true
 	b.half = Vector3(0.45, 0.45, 0.45)
 	var col: Color = PLAYER_COLORS[slot]
-	b.node = _rigid(Vector3(0.9, 0.9, 0.9), 5.0, col, 0.5)
+	b.node = _rigid(Vector3(0.9, 0.9, 0.9), 5.0, col, 0.5, 0.35)
 	var nose := _box_mesh(Vector3(0.35, 0.2, 0.25), mat(Color(1, 1, 1), true))
 	nose.position = Vector3(0, 0.1, -0.5)
 	b.node.add_child(nose)
@@ -289,6 +315,7 @@ func _make_player_visual(peer: int, slot: int) -> void:
 	p.tag.modulate = col
 	add_child(p.tag)
 	players[slot] = p
+	scores[slot] = 0
 	if not multiplayer.is_server() and peer == multiplayer.get_unique_id():
 		my_slot = slot
 	if multiplayer.is_server():
@@ -336,7 +363,7 @@ func _static_box(pos: Vector3, size: Vector3, col: Color, rot_deg: Vector3 = Vec
 	return sb
 
 
-func _rigid(size: Vector3, mass: float, col: Color, friction: float) -> RigidBody3D:
+func _rigid(size: Vector3, mass: float, col: Color, friction: float, bounce: float = 0.2) -> RigidBody3D:
 	var rb := RigidBody3D.new()
 	var cs := CollisionShape3D.new()
 	var sh := BoxShape3D.new()
@@ -351,7 +378,7 @@ func _rigid(size: Vector3, mass: float, col: Color, friction: float) -> RigidBod
 	rb.angular_damp = 1.2
 	var pm := PhysicsMaterial.new()
 	pm.friction = friction
-	pm.bounce = 0.05
+	pm.bounce = bounce
 	rb.physics_material_override = pm
 	if not multiplayer.is_server():
 		rb.freeze = true
@@ -413,7 +440,7 @@ func _build_world() -> void:
 		var b := Body.new()
 		b.id = i + 1
 		b.half = (d["size"] as Vector3) * 0.5
-		b.value = d["value"]
+		b.points = d["points"]
 		b.label = d["name"]
 		b.node = _rigid(d["size"], d["mass"], d["color"], 0.8)
 		add_child(b.node)
@@ -421,6 +448,17 @@ func _build_world() -> void:
 		b.node.global_transform = b.home
 		bodies[b.id] = b
 		items.append(b)
+		b.tag3d = Label3D.new()
+		b.tag3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		b.tag3d.no_depth_test = true
+		b.tag3d.font_size = 56
+		b.tag3d.pixel_size = 0.011
+		b.tag3d.outline_size = 14
+		add_child(b.tag3d)
+	for pc in PADS:
+		var pad := _box_mesh(Vector3(3, 0.12, 3), mat(Color(1.0, 0.35, 0.8), true))
+		pad.position = pc
+		add_child(pad)
 
 	cam = Camera3D.new()
 	cam.fov = 60.0
@@ -436,7 +474,6 @@ func _build_ui() -> void:
 	ui = CanvasLayer.new()
 	add_child(ui)
 	lbl_info = _label(Vector2(16, 12), 24)
-	lbl_time = _label(Vector2(540, 10), 40)
 	lbl_banner = _label(Vector2(0, 110), 30)
 	lbl_banner.size = Vector2(1280, 40)
 	lbl_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -444,12 +481,12 @@ func _build_ui() -> void:
 	lbl_end = _label(Vector2(0, 240), 48)
 	lbl_end.size = Vector2(1280, 300)
 	lbl_end.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_roster = _label(Vector2(900, 12), 20)
+	lbl_roster = _label(Vector2(820, 12), 20)
 	lbl_join = _label(Vector2(0, 560), 20)
 	lbl_join.size = Vector2(1280, 60)
 	lbl_join.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var help := _label(Vector2(16, 630), 16)
-	help.text = "Teclado 1: WASD · ESPACIO saltar · E/clic agarrar · F empujón    Teclado 2: flechas · , saltar · . agarrar · / empujón    Mando: stick · A saltar · X/RB agarrar · B empujón"
+	var help := _label(Vector2(16, 622), 16)
+	help.text = "Teclado 1: WASD · ESPACIO saltar · E/clic agarrar · F empujón    Teclado 2: flechas · , saltar · . agarrar · / empujón    Mando: stick · A saltar · X/RB agarrar · B empujón\n(empujón con un mueble en las manos = LANZARLO · rosa = trampolín)"
 	menu = Control.new()
 	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ui.add_child(menu)
@@ -508,6 +545,8 @@ const NO_INPUT := {"move": Vector2.ZERO, "jump": false, "grab": false, "shove": 
 
 
 func _input_for(p: Pl) -> Dictionary:
+	if forced_input != null:
+		return forced_input
 	if p.is_bot:
 		return _bot_input(p.slot)
 	if p.lost:
@@ -747,11 +786,21 @@ func _physics_process(delta: float) -> void:
 
 func _server_step(delta: float) -> void:
 	stime += delta
-	if state == "play":
-		time_left -= delta
 	bar.rotation.y = stime * 1.25
+	for b in items:
+		b.node.linear_damp = 0.4
+		b.nh_prev = b.nh
+		b.nh = 0
 	for slot in players:
 		_step_player(players[slot], delta)
+	# trampolines
+	for id in bodies:
+		var tb: Body = bodies[id]
+		var tp := tb.node.global_position
+		for pc in PADS:
+			if absf(tp.x - pc.x) < 1.6 and absf(tp.z - pc.z) < 1.6 and tp.y < 1.7 and tb.node.linear_velocity.y < 9.0:
+				var lv := tb.node.linear_velocity
+				tb.node.linear_velocity = Vector3(lv.x, 16.0, lv.z)
 	# vacio: reaparecer en su sitio
 	for id in bodies:
 		var b: Body = bodies[id]
@@ -768,7 +817,7 @@ func _server_step(delta: float) -> void:
 	hud_t -= delta
 	if hud_t <= 0.0:
 		hud_t = 0.25
-		rpc("_rpc_hud", delivered, time_left, state, msg if msg_t > 0.0 else "")
+		rpc("_rpc_hud", scores, scored_mask, in_zone, state, msg if msg_t > 0.0 else "")
 	if Input.is_key_pressed(KEY_R) and state != "play":
 		_restart()
 
@@ -781,49 +830,82 @@ func _step_player(p: Pl, delta: float) -> void:
 	var v := rb.linear_velocity
 	var hv := Vector3(v.x, 0, v.z)
 	var grounded := _on_ground(rb)
+	# golpe fuerte (empujon, barra, mueble lanzado) -> el cubo queda tumbado un momento
+	p.stun = maxf(0.0, p.stun - delta)
+	p.regrab_cd = maxf(0.0, p.regrab_cd - delta)
+	var impact := Vector3(v.x - p.prev_v.x, 0, v.z - p.prev_v.z).length()
+	if impact > 9.0 and p.stun <= 0.0:
+		p.stun = 1.0
+		p.held = null
+		p.regrab_cd = 1.0
+		shake = maxf(shake, 0.35)
+	var stunned := p.stun > 0.0
+	rb.angular_damp = 0.25 if stunned else 1.2
+	var ctrl := 0.2 if stunned else 1.0
 	# movimiento por fuerzas: se siente "resbaladizo" y torpe, a proposito
 	if dir.length() > 0.1 and hv.length() < 7.0:
-		rb.apply_central_force(dir * (95.0 if grounded else 40.0))
-	elif grounded:
+		rb.apply_central_force(dir * (95.0 if grounded else 40.0) * ctrl)
+	elif grounded and not stunned:
 		rb.apply_central_force(-hv * 6.0)
-	if p.jump and not p.prev_jump and grounded:
+	if p.jump and not p.prev_jump and grounded and not stunned:
 		rb.linear_velocity = Vector3(v.x, 8.5, v.z)
 	p.prev_jump = p.jump
-	# mantenerse de pie (casi): par hacia arriba + giro hacia donde miras
-	var up := rb.global_transform.basis.y
-	rb.apply_torque(up.cross(Vector3.UP) * 55.0 - rb.angular_velocity * 3.5)
-	var fwd := -rb.global_transform.basis.z
-	var want := atan2(-p.face.x, -p.face.z)
-	var cur := atan2(-fwd.x, -fwd.z)
-	rb.apply_torque(Vector3.UP * wrapf(want - cur, -PI, PI) * 14.0)
-	# empujon
+	if not stunned:
+		# mantenerse de pie (casi): par hacia arriba + giro hacia donde miras
+		var up := rb.global_transform.basis.y
+		rb.apply_torque(up.cross(Vector3.UP) * 55.0 - rb.angular_velocity * 3.5)
+		var fwd := -rb.global_transform.basis.z
+		var want := atan2(-p.face.x, -p.face.z)
+		var cur := atan2(-fwd.x, -fwd.z)
+		rb.apply_torque(Vector3.UP * wrapf(want - cur, -PI, PI) * 14.0)
+	# empujon (o LANZAR el mueble que llevas)
 	p.shove_cd = maxf(0.0, p.shove_cd - delta)
-	if p.shove and not p.prev_shove and p.shove_cd <= 0.0:
-		p.shove_cd = 1.0
-		for id in bodies:
-			var o: Body = bodies[id]
-			if o == p.body:
-				continue
-			var dv := o.node.global_position - rb.global_position
-			if dv.length() < 2.6:
-				o.node.apply_central_impulse((dv.normalized() + Vector3.UP * 0.4) * (14.0 if o.is_player else 7.0 * o.node.mass * 0.25))
-		shake = maxf(shake, 0.25)
+	if p.shove and not p.prev_shove and p.shove_cd <= 0.0 and not stunned:
+		if p.held != null:
+			var thrown := p.held.node
+			var spd := clampf(15.0 - thrown.mass * 0.3, 3.0, 12.0)
+			thrown.apply_central_impulse((p.face + Vector3.UP * 0.55).normalized() * thrown.mass * spd)
+			p.held = null
+			p.regrab_cd = 0.6
+			p.shove_cd = 0.6
+			shake = maxf(shake, 0.2)
+		else:
+			p.shove_cd = 1.0
+			for id in bodies:
+				var o: Body = bodies[id]
+				if o == p.body:
+					continue
+				var dv := o.node.global_position - rb.global_position
+				if dv.length() < 2.8:
+					var power := 58.0 if o.is_player else 9.0 * o.node.mass
+					o.node.apply_central_impulse((dv.normalized() + Vector3.UP * 0.35) * power)
+			shake = maxf(shake, 0.25)
 	p.prev_shove = p.shove
 	# agarrar muebles
-	if p.grab:
+	if p.grab and p.regrab_cd <= 0.0 and not stunned:
 		if p.held == null:
 			p.held = _nearest_item(rb.global_position)
 		if p.held != null:
-			var it := p.held.node
-			var target := rb.global_position + p.face * (1.4 + p.held.half.x * 0.6) + Vector3.UP * 1.1
-			var f := (target - it.global_position) * 45.0 - it.linear_velocity * 6.0
-			if f.length() > GRIP_MAX:
-				f = f.normalized() * GRIP_MAX
-			it.apply_central_force(f)
-			it.apply_torque(-it.angular_velocity * it.mass * 0.6)
-			rb.apply_central_force(-f * 0.35)
+			p.held.holders[p.slot] = stime
+			p.held.nh += 1
+			var it2 := p.held.node
+			var w := it2.mass * 9.8
+			var base := rb.global_position + p.face * (1.4 + p.held.half.x * 0.6)
+			var ip := it2.global_position
+			# tirón horizontal (muelle hacia delante del jugador) con tope por agarre
+			var raw := Vector3(base.x - ip.x, 0, base.z - ip.z) * 90.0 - Vector3(it2.linear_velocity.x, 0, it2.linear_velocity.z) * 6.0
+			var fh := raw.limit_length(grip_pull)
+			# sostén vertical: aguanta casi todo el peso hasta el tope del agarre (los pesados se arrastran)
+			var share := float(maxi(1, p.held.nh_prev))
+			var fy := clampf((w * 0.9 + (rb.global_position.y + 0.35 - ip.y) * 60.0 - it2.linear_velocity.y * 8.0) / share, 0.0, grip_lift)
+			it2.apply_central_force(fh + Vector3.UP * fy)
+			it2.apply_torque(-it2.angular_velocity * it2.mass * 0.6)
+			it2.linear_damp = 0.4 + clampf(it2.mass / 45.0, 0.0, 1.0) * 1.2
+			# correa: el mueble frena al jugador (mas cuanto mas se aleja)
+			rb.apply_central_force(-raw.limit_length(400.0) * 0.35)
 	else:
 		p.held = null
+	p.prev_v = rb.linear_velocity
 
 
 func _on_ground(rb: RigidBody3D) -> bool:
@@ -854,31 +936,93 @@ func _respawn(b: Body) -> void:
 		var p: Pl = players[slot]
 		if p.held == b:
 			p.held = null
+		if p.body == b:
+			p.prev_v = Vector3.ZERO
+			p.stun = 0.0
 
 
 func _count_delivery() -> void:
-	var total := 0
 	var aabb := AABB(ZONE_CENTER - ZONE_HALF, ZONE_HALF * 2.0)
-	for b in items:
+	var inz := 0
+	scored_mask = 0
+	for i in items.size():
+		var b := items[i]
 		if aabb.has_point(b.node.global_position):
-			total += b.value
-	if total > delivered:
-		_toast("¡Entregado! +%d" % (total - delivered))
-	delivered = total
-	if state == "play":
-		if delivered >= TARGET_VALUE:
-			state = "won"
-		elif time_left <= 0.0:
-			state = "lost"
+			inz += 1
+			if not b.scored:
+				_award(b)
+		if b.scored:
+			scored_mask |= 1 << i
+	in_zone = inz
+	if state == "play" and not items.is_empty() and inz == items.size():
+		state = "won"
+		_toast("¡Último mueble en el camión!")
+
+
+## Reparte los puntos del mueble entre quienes lo han estado sujetando (si cooperan, se reparten).
+func _award(b: Body) -> void:
+	b.scored = true
+	var crew: Array[int] = []
+	for slot in b.holders:
+		if players.has(slot) and stime - float(b.holders[slot]) < 4.0:
+			crew.append(slot)
+	if crew.is_empty():
+		# entro de otra forma (lanzado, empujado...): para el jugador mas cercano
+		var bd := 5.0
+		for slot in players:
+			var d := (players[slot] as Pl).body.node.global_position.distance_to(b.node.global_position)
+			if d < bd:
+				bd = d
+				crew = [slot]
+	if crew.is_empty():
+		_toast("%s entró solo (sin puntos)" % b.label)
+		return
+	crew.sort_custom(func(x: int, y: int) -> bool: return float(b.holders.get(x, 0.0)) > float(b.holders.get(y, 0.0)))
+	var share := b.points / crew.size()
+	var rest := b.points - share * crew.size()
+	for i in crew.size():
+		scores[crew[i]] += share + (rest if i == 0 else 0)
+	if crew.size() == 1:
+		_toast("¡J%d entrega %s! +%d" % [crew[0] + 1, b.label, b.points])
+	else:
+		var names: Array[String] = []
+		for x in crew:
+			names.append("J%d" % (x + 1))
+		_toast("¡%s entregan %s! +%d (a repartir)" % [", ".join(names), b.label, b.points])
 
 
 func _restart() -> void:
 	for id in bodies:
 		_respawn(bodies[id])
-	time_left = ROUND_TIME
-	delivered = 0
+	for b in items:
+		b.scored = false
+		b.holders.clear()
+	scores = PackedInt32Array([0, 0, 0, 0])
+	scored_mask = 0
+	in_zone = 0
 	state = "play"
 	_toast("¡Otra mudanza!")
+
+
+func _ranking_text() -> String:
+	var best := -1
+	var names: Array[String] = []
+	var lines: Array[String] = []
+	for slot in 4:
+		if not players.has(slot):
+			continue
+		lines.append("J%d  %d pts" % [slot + 1, scores[slot]])
+		if scores[slot] > best:
+			best = scores[slot]
+			names = ["J%d" % (slot + 1)]
+		elif scores[slot] == best:
+			names.append("J%d" % (slot + 1))
+	if lines.size() <= 1:
+		return "Has terminado con %d puntos" % maxi(best, 0)
+	var head := "GANA %s con %d puntos" % [names[0], best]
+	if names.size() > 1:
+		head = "EMPATE entre %s (%d puntos)" % [" y ".join(names), best]
+	return head + "\n" + "   ·   ".join(lines)
 
 
 # ============================================================ sincronizacion
@@ -933,9 +1077,12 @@ func _rpc_snap(arr: PackedFloat32Array) -> void:
 
 
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _rpc_hud(dv: int, tl: float, st: String, m: String) -> void:
-	delivered = dv
-	time_left = tl
+func _rpc_hud(sc: PackedInt32Array, mask: int, inz: int, st: String, m: String) -> void:
+	scores = sc
+	scored_mask = mask
+	in_zone = inz
+	for i in items.size():
+		items[i].scored = (mask & (1 << i)) != 0
 	state = st
 	if m != "" and m != msg:
 		msg = m
@@ -960,6 +1107,10 @@ func _process(delta: float) -> void:
 					b.node.global_transform.basis.slerp(b.target.basis, k),
 					b.node.global_position.lerp(b.target.origin, k))
 		bar.rotation.y = stime * 1.25
+	for b in items:
+		b.tag3d.global_position = b.node.global_position + Vector3(0, b.half.y + 0.9, 0)
+		b.tag3d.text = "%d pts" % b.points if not b.scored else "OK %d" % b.points
+		b.tag3d.modulate = Color(1, 1, 0.5) if not b.scored else Color(0.5, 1, 0.5)
 	for slot in players:
 		var p: Pl = players[slot]
 		p.tag.global_position = p.body.node.global_position + Vector3(0, 1.3, 0)
@@ -1011,17 +1162,13 @@ func _update_cam(delta: float) -> void:
 
 
 func _update_ui(delta: float) -> void:
-	lbl_info.text = "ENTREGADO %d / %d      Jugadores: %d" % [delivered, TARGET_VALUE, players.size()]
+	lbl_info.text = "MUEBLES EN EL CAMIÓN: %d / %d" % [in_zone, items.size()]
 	_update_roster()
-	var tl := maxf(0.0, time_left)
-	lbl_time.text = "%d:%02d" % [int(tl) / 60, int(tl) % 60]
 	msg_t -= delta
 	lbl_banner.text = msg
 	lbl_banner.visible = msg_t > 0.0
 	if state == "won":
-		lbl_end.text = "¡MUDANZA COMPLETADA!\nEl anfitrión pulsa R para repetir"
-	elif state == "lost":
-		lbl_end.text = "SE ACABÓ EL TIEMPO\nEl anfitrión pulsa R para repetir"
+		lbl_end.text = "¡MUDANZA COMPLETADA!\n" + _ranking_text() + "\n\nEl anfitrión pulsa R para repetir"
 	else:
 		lbl_end.text = ""
 
@@ -1038,7 +1185,7 @@ func _bot_input(slot: int) -> Dictionary:
 	var bd := 1e9
 	for b in items:
 		var pos := b.node.global_position
-		if zone.has_point(pos) or b.value > 2:
+		if zone.has_point(pos) or b.points > 25 or b.scored:
 			continue
 		var d := pos.distance_to(me)
 		if d < bd:
@@ -1080,7 +1227,7 @@ func _screenshots() -> void:
 
 func _finish_test() -> void:
 	var role := "ANFITRION" if multiplayer.is_server() else "CLIENTE"
-	var line := "AUTOTEST %s jugadores=%d entregado=%d tiempo_rest=%.0f snaps_enviados=%d snaps_recibidos=%d" % [role, players.size(), delivered, time_left, snaps_sent, snaps_got]
+	var line := "AUTOTEST %s jugadores=%d en_camion=%d/%d puntos=%s snaps_enviados=%d snaps_recibidos=%d estado=%s" % [role, players.size(), in_zone, items.size(), scores, snaps_sent, snaps_got, state]
 	var pos := ""
 	for b in items:
 		pos += " %s(%.1f,%.1f,%.1f)" % [b.label.left(3), b.node.global_position.x, b.node.global_position.y, b.node.global_position.z]
@@ -1098,7 +1245,7 @@ func _update_roster() -> void:
 		var who := "Online" if not p.local else _device_name(p.device)
 		if p.lost:
 			who += "  ¡SIN CONEXIÓN!"
-		lines.append("J%d  %s" % [slot + 1, who])
+		lines.append("J%d  %d pts   %s" % [slot + 1, scores[slot], who])
 	lbl_roster.text = "\n".join(lines)
 	lbl_join.visible = multiplayer.is_server() and players.size() < 4 and not bot
 	var free := 4 - players.size()
@@ -1237,4 +1384,65 @@ func _run_devtest() -> void:
 	else:
 		for f in fails:
 			print("DEVTEST FALLO ", f)
+	get_tree().quit()
+
+
+## Prueba: cuanto consigue mover cada mueble UN solo jugador manteniendo agarrado y empujando 6 s.
+func _run_dragtest() -> void:
+	for n in dragn:
+		_add_local(200 + n, true)
+	await get_tree().create_timer(0.5).timeout
+	var p: Pl = players[0]
+	for i in items.size():
+		var it := items[i]
+		p.held = null
+		forced_input = NO_INPUT
+		for j in items.size():
+			_place(items[j], Vector3(-12.0 + float(j % 4) * 8.0, 1.2, -13.0 + float(j / 4) * 3.0))
+		_place(p.body, Vector3(0, 0.6, 2))
+		if dragn > 1:
+			_place((players[1] as Pl).body, Vector3(1.4, 0.6, 2))
+		_place(it, Vector3(0, it.half.y + 0.05, 0.0))
+		await get_tree().create_timer(0.8).timeout
+		var z0 := it.node.global_position.z
+		forced_input = {"move": Vector2(0, -1), "jump": false, "grab": true, "shove": false}
+		var ymax := 0.0
+		for k in 360:
+			await get_tree().physics_frame
+			ymax = maxf(ymax, it.node.global_position.y - it.half.y)
+		var dz := z0 - it.node.global_position.z
+		print("DRAG %-8s masa=%4.0f  recorrido=%5.1f m en 6 s  (%.2f m/s)  altura max=%.2f" % [it.label, it.node.mass, dz, dz / 6.0, ymax])
+	get_tree().quit()
+
+
+func _place(b: Body, pos: Vector3) -> void:
+	var rid := b.node.get_rid()
+	PhysicsServer3D.body_set_state(rid, PhysicsServer3D.BODY_STATE_TRANSFORM, Transform3D(Basis.IDENTITY, pos))
+	PhysicsServer3D.body_set_state(rid, PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+	PhysicsServer3D.body_set_state(rid, PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+
+
+## Prueba de puntuacion: J1 entrega 3 muebles, J2 entrega 2, J1+J2 cooperan en el piano, otro entra "solo".
+func _run_scoretest() -> void:
+	_add_local(200, true)
+	_add_local(201, true)
+	forced_input = NO_INPUT
+	await get_tree().create_timer(0.5).timeout
+	var plan := {0: [0], 1: [1], 2: [0, 1]}   # indice de mueble -> jugadores que lo sujetaron
+	var who := [[0], [1], [0, 1], [0], [1], [0], [], [1]]
+	for i in items.size():
+		for sl in who[i]:
+			items[i].holders[sl] = stime
+		_place(items[i], ZONE_CENTER + Vector3(-3.0 + float(i % 4) * 2.0, -0.3 + float(i / 4) * 1.6, -1.0 + float(i / 4)))
+		await get_tree().create_timer(0.35).timeout
+	await get_tree().create_timer(1.0).timeout
+	print("SCORE puntos=", scores, " en_camion=", in_zone, "/", items.size(), " estado=", state)
+	print("SCORE ranking: ", _ranking_text().replace("\n", " | "))
+	var total := 0
+	for it in items:
+		total += it.points
+	var expected := 0
+	for v in scores:
+		expected += v
+	print("SCORE total repartido=", expected, " de ", total, " (el mueble sin sujetar queda para el jugador mas cercano o nadie)")
 	get_tree().quit()
