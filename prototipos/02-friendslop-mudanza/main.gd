@@ -4,6 +4,8 @@ extends Node3D
 ## y un puente estrecho. Los muebles pesados necesitan varios jugadores para levantarse.
 ## El anfitrion simula toda la fisica; los demas envian sus teclas y reciben posiciones.
 
+const DEV_KB_A := -1
+const DEV_KB_B := -2
 const PORT := 7777
 const MAX_CLIENTS := 3
 const VOID_Y := -12.0
@@ -55,6 +57,12 @@ class Pl:
 	var shove_cd: float = 0.0
 	var beam: MeshInstance3D
 	var tag: Label3D
+	var local: bool = false      # jugador de este PC (teclado/mando)
+	var device: int = -100       # -1 teclado 1, -2 teclado 2, >=0 mando
+	var lost: bool = false       # su mando se desconecto
+	var is_bot: bool = false
+	var bjump: float = 0.0
+	var bgrab: float = 0.0
 
 var bodies: Dictionary = {}          # id -> Body
 var items: Array[Body] = []
@@ -92,6 +100,8 @@ var lbl_time: Label
 var lbl_banner: Label
 var lbl_net: Label
 var lbl_end: Label
+var lbl_roster: Label
+var lbl_join: Label
 
 # pruebas
 var bot: bool = false
@@ -99,8 +109,9 @@ var quit_at: float = -1.0
 var shot_times: Array[float] = []
 var shot_dir: String = ""
 var run_t: float = 0.0
-var bot_jump_t: float = 0.0
-var bot_grab_hold: float = 0.0
+var bots_n: int = 0
+var devtest: bool = false
+var devtest_done: bool = false
 
 
 func _ready() -> void:
@@ -109,6 +120,7 @@ func _ready() -> void:
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
+	Input.joy_connection_changed.connect(_on_joy_changed)
 	multiplayer.connection_failed.connect(func() -> void: _set_net("No se pudo conectar. Revisa la IP y el puerto."))
 	multiplayer.server_disconnected.connect(func() -> void: _set_net("Se perdió la conexión con el anfitrión."))
 	var auto_host := false
@@ -120,6 +132,10 @@ func _ready() -> void:
 			auto_ip = a.get_slice("=", 1)
 		elif a == "--bot":
 			bot = true
+		elif a.begins_with("--bots="):
+			bots_n = int(a.get_slice("=", 1))
+		elif a == "--devtest":
+			devtest = true
 		elif a.begins_with("--quit="):
 			quit_at = float(a.get_slice("=", 1))
 		elif a.begins_with("--shots="):
@@ -143,8 +159,13 @@ func _host() -> void:
 	multiplayer.multiplayer_peer = peer
 	menu.visible = false
 	_build_world()
-	_add_player(1)
-	_set_net("Anfitrión · tus amigos entran con tu IP y el puerto %d" % PORT)
+	_set_net("Anfitrión · amigos online: tu IP y puerto %d" % PORT)
+	if devtest:
+		_run_devtest.call_deferred()
+	if bot and bots_n == 0:
+		bots_n = 1
+	for i in bots_n:
+		_add_local(200 + i, true)
 
 
 func _join(ip: String) -> void:
@@ -268,9 +289,8 @@ func _make_player_visual(peer: int, slot: int) -> void:
 	p.tag.modulate = col
 	add_child(p.tag)
 	players[slot] = p
-	if peer == multiplayer.get_unique_id():
+	if not multiplayer.is_server() and peer == multiplayer.get_unique_id():
 		my_slot = slot
-		p.tag.text = "TÚ"
 	if multiplayer.is_server():
 		_toast("¡J%d se une a la mudanza!" % (slot + 1))
 
@@ -424,8 +444,12 @@ func _build_ui() -> void:
 	lbl_end = _label(Vector2(0, 240), 48)
 	lbl_end.size = Vector2(1280, 300)
 	lbl_end.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var help := _label(Vector2(16, 650), 16)
-	help.text = "WASD mover · ESPACIO saltar · mantén E / clic = agarrar · F = empujón"
+	lbl_roster = _label(Vector2(900, 12), 20)
+	lbl_join = _label(Vector2(0, 600), 22)
+	lbl_join.size = Vector2(1280, 30)
+	lbl_join.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var help := _label(Vector2(16, 630), 16)
+	help.text = "Teclado 1: WASD · ESPACIO saltar · E/clic agarrar · F empujón    Teclado 2: flechas · , saltar · . agarrar · / empujón    Mando: stick · A saltar · X/RB agarrar · B empujón"
 	menu = Control.new()
 	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ui.add_child(menu)
@@ -438,11 +462,11 @@ func _build_ui() -> void:
 	title.size = Vector2(1280, 80)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var sub := _label(Vector2(0, 200), 24, menu)
-	sub.text = "Cargad los muebles hasta el camión. Los pesados necesitan a varios."
-	sub.size = Vector2(1280, 40)
+	sub.text = "Cargad los muebles hasta el camión. Los pesados necesitan a varios.\nJugadores locales: tras crear la partida, ESPACIO = teclado 1 · ENTER = teclado 2 · A = mando"
+	sub.size = Vector2(1280, 80)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var hb := Button.new()
-	hb.text = "CREAR PARTIDA\n(o jugar solo)"
+	hb.text = "CREAR PARTIDA\n(local en este PC\ny/o en línea)"
 	hb.position = Vector2(340, 300)
 	hb.size = Vector2(280, 110)
 	hb.add_theme_font_size_override("font_size", 24)
@@ -480,30 +504,174 @@ func _toast(text: String) -> void:
 
 
 # ============================================================ entrada local
-func _local_input() -> Dictionary:
-	if bot:
-		return _bot_input()
+const NO_INPUT := {"move": Vector2.ZERO, "jump": false, "grab": false, "shove": false}
+
+
+func _input_for(p: Pl) -> Dictionary:
+	if p.is_bot:
+		return _bot_input(p.slot)
+	if p.lost:
+		return NO_INPUT
+	return _read_device(p.device)
+
+
+func _read_device(dev: int) -> Dictionary:
 	var d := Vector2.ZERO
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-		d.x -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
-		d.x += 1.0
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
-		d.y -= 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
-		d.y += 1.0
-	var jx := Input.get_joy_axis(0, JOY_AXIS_LEFT_X)
-	var jy := Input.get_joy_axis(0, JOY_AXIS_LEFT_Y)
-	if absf(jx) > 0.2 or absf(jy) > 0.2:
-		d = Vector2(jx, jy)
+	var jump := false
+	var grab := false
+	var shove := false
+	if dev == DEV_KB_A:
+		d.x = float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A))
+		d.y = float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W))
+		jump = Input.is_physical_key_pressed(KEY_SPACE)
+		grab = Input.is_physical_key_pressed(KEY_E) or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+		shove = Input.is_physical_key_pressed(KEY_F)
+	elif dev == DEV_KB_B:
+		d.x = float(Input.is_physical_key_pressed(KEY_RIGHT)) - float(Input.is_physical_key_pressed(KEY_LEFT))
+		d.y = float(Input.is_physical_key_pressed(KEY_DOWN)) - float(Input.is_physical_key_pressed(KEY_UP))
+		jump = Input.is_physical_key_pressed(KEY_COMMA)
+		grab = Input.is_physical_key_pressed(KEY_PERIOD)
+		shove = Input.is_physical_key_pressed(KEY_SLASH)
+	elif dev >= 0:
+		d = Vector2(Input.get_joy_axis(dev, JOY_AXIS_LEFT_X), Input.get_joy_axis(dev, JOY_AXIS_LEFT_Y))
+		if d.length() < 0.25:
+			d = Vector2.ZERO
+		var dp := Vector2(
+			float(Input.is_joy_button_pressed(dev, JOY_BUTTON_DPAD_RIGHT)) - float(Input.is_joy_button_pressed(dev, JOY_BUTTON_DPAD_LEFT)),
+			float(Input.is_joy_button_pressed(dev, JOY_BUTTON_DPAD_DOWN)) - float(Input.is_joy_button_pressed(dev, JOY_BUTTON_DPAD_UP)))
+		if dp != Vector2.ZERO:
+			d = dp
+		jump = Input.is_joy_button_pressed(dev, JOY_BUTTON_A)
+		grab = Input.is_joy_button_pressed(dev, JOY_BUTTON_X) or Input.is_joy_button_pressed(dev, JOY_BUTTON_RIGHT_SHOULDER) or Input.get_joy_axis(dev, JOY_AXIS_TRIGGER_RIGHT) > 0.5
+		shove = Input.is_joy_button_pressed(dev, JOY_BUTTON_B) or Input.is_joy_button_pressed(dev, JOY_BUTTON_LEFT_SHOULDER)
 	if d.length() > 1.0:
 		d = d.normalized()
-	return {
-		"move": d,
-		"jump": Input.is_key_pressed(KEY_SPACE) or Input.is_joy_button_pressed(0, JOY_BUTTON_A),
-		"grab": Input.is_key_pressed(KEY_E) or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_joy_button_pressed(0, JOY_BUTTON_X),
-		"shove": Input.is_key_pressed(KEY_F) or Input.is_joy_button_pressed(0, JOY_BUTTON_B),
-	}
+	return {"move": d, "jump": jump, "grab": grab, "shove": shove}
+
+
+## Para un cliente remoto (un solo jugador): mezcla teclado y todos los mandos.
+func _read_merged() -> Dictionary:
+	var out := {"move": Vector2.ZERO, "jump": false, "grab": false, "shove": false}
+	var devs: Array[int] = [DEV_KB_A, DEV_KB_B]
+	for j in Input.get_connected_joypads():
+		devs.append(j)
+	for dev in devs:
+		var r := _read_device(dev)
+		out["move"] = (out["move"] as Vector2) + (r["move"] as Vector2)
+		out["jump"] = out["jump"] or r["jump"]
+		out["grab"] = out["grab"] or r["grab"]
+		out["shove"] = out["shove"] or r["shove"]
+	if (out["move"] as Vector2).length() > 1.0:
+		out["move"] = (out["move"] as Vector2).normalized()
+	return out
+
+
+# ---------- asignacion de dispositivos a jugadores locales ----------
+func _device_name(dev: int) -> String:
+	if dev == DEV_KB_A:
+		return "Teclado 1 (WASD)"
+	if dev == DEV_KB_B:
+		return "Teclado 2 (flechas)"
+	if dev >= 200:
+		return "Bot"
+	return "Mando " + Input.get_joy_name(dev).left(18)
+
+
+func _slot_of_device(dev: int) -> int:
+	for s in players:
+		var p: Pl = players[s]
+		if p.local and not p.is_bot and p.device == dev:
+			return s
+	return -1
+
+
+func _add_local(dev: int, as_bot: bool) -> int:
+	var slot := _free_slot()
+	if slot < 0:
+		return -1
+	_make_player_visual(1, slot)
+	var p: Pl = players[slot]
+	p.local = true
+	p.device = dev
+	p.is_bot = as_bot
+	for peer in multiplayer.get_peers():
+		rpc_id(peer, "_rpc_add_player", 1, slot)
+	_refresh_tags()
+	return slot
+
+
+## Devuelve "unido", "ya", "reasignado", "llena" o "no_host" (lo usan tambien las pruebas).
+func _request_join(dev: int) -> String:
+	if not world_built or not multiplayer.is_server():
+		return "no_host"
+	if _slot_of_device(dev) >= 0:
+		return "ya"
+	if dev >= 0:
+		# un mando que vuelve con otro identificador ocupa el hueco del mando perdido
+		for s in players:
+			var p: Pl = players[s]
+			if p.local and p.lost and p.device >= 0:
+				p.device = dev
+				p.lost = false
+				_toast("J%d recupera su mando" % (s + 1))
+				_refresh_tags()
+				return "reasignado"
+	if _add_local(dev, false) < 0:
+		_toast("La partida está llena (4 jugadores)")
+		return "llena"
+	return "unido"
+
+
+func _request_leave(dev: int) -> bool:
+	var s := _slot_of_device(dev)
+	if s < 0:
+		return false
+	_toast("J%d abandona la mudanza" % (s + 1))
+	_remove_player(s)
+	rpc("_rpc_remove_player", s)
+	_refresh_tags()
+	return true
+
+
+func _on_joy_changed(device: int, connected: bool) -> void:
+	var s := _slot_of_device(device)
+	if s < 0:
+		return
+	var p: Pl = players[s]
+	p.lost = not connected
+	if connected:
+		_toast("Mando de J%d reconectado" % (s + 1))
+	else:
+		_toast("¡Mando de J%d desconectado! Reconéctalo o pulsa A en otro mando" % (s + 1))
+	_refresh_tags()
+
+
+func _input(ev: InputEvent) -> void:
+	if not world_built or not multiplayer.is_server():
+		return
+	if ev is InputEventKey and ev.pressed and not ev.echo:
+		match (ev as InputEventKey).physical_keycode:
+			KEY_SPACE: _request_join(DEV_KB_A)
+			KEY_ENTER, KEY_KP_ENTER: _request_join(DEV_KB_B)
+			KEY_F1: _request_leave(DEV_KB_A)
+			KEY_F2: _request_leave(DEV_KB_B)
+	elif ev is InputEventJoypadButton and ev.pressed:
+		var jb := ev as InputEventJoypadButton
+		if jb.button_index == JOY_BUTTON_A or jb.button_index == JOY_BUTTON_START:
+			_request_join(jb.device)
+		elif jb.button_index == JOY_BUTTON_BACK:
+			_request_leave(jb.device)
+
+
+func _refresh_tags() -> void:
+	for s in players:
+		var p: Pl = players[s]
+		var kind := "ONLINE"
+		if p.local:
+			kind = "BOT" if p.is_bot else ("TECLADO" if p.device < 0 else "MANDO")
+		p.tag.text = "J%d·%s" % [s + 1, kind]
+		if p.lost:
+			p.tag.text += " (SIN MANDO)"
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
@@ -526,16 +694,19 @@ func _rpc_input(move: Vector2, jump: bool, grab: bool, shove: bool) -> void:
 func _physics_process(delta: float) -> void:
 	if multiplayer.multiplayer_peer == null or not world_built:
 		return
-	var inp := _local_input() if my_slot >= 0 else {}
 	if multiplayer.is_server():
-		if my_slot >= 0 and players.has(my_slot):
-			var me: Pl = players[my_slot]
-			me.move = inp["move"]
-			me.jump = inp["jump"]
-			me.grab = inp["grab"]
-			me.shove = inp["shove"]
+		for slot in players:
+			var p: Pl = players[slot]
+			if not p.local:
+				continue
+			var inp := _input_for(p)
+			p.move = inp["move"]
+			p.jump = inp["jump"]
+			p.grab = inp["grab"]
+			p.shove = inp["shove"]
 		_server_step(delta)
 	elif my_slot >= 0:
+		var inp := _bot_input(my_slot) if bot else _read_merged()
 		rpc_id(1, "_rpc_input", inp["move"], inp["jump"], inp["grab"], inp["shove"])
 
 
@@ -773,13 +944,30 @@ func _process(delta: float) -> void:
 
 
 func _update_cam(delta: float) -> void:
-	var focus := Vector3.ZERO
-	var n := 0
-	if players.has(my_slot):
-		focus = (players[my_slot] as Pl).body.node.global_position
-	elif not players.is_empty():
-		focus = (players.values()[0] as Pl).body.node.global_position
-	var target := focus + Vector3(0, 13, 11)
+	# una sola camara compartida: encuadra a todos los jugadores locales (sin pantalla dividida)
+	var pts: Array[Vector3] = []
+	var any_local := false
+	for s in players:
+		if (players[s] as Pl).local:
+			any_local = true
+	for s in players:
+		var p: Pl = players[s]
+		if multiplayer.is_server():
+			if p.local or not any_local:
+				pts.append(p.body.node.global_position)
+		elif s == my_slot:
+			pts.append(p.body.node.global_position)
+	var focus := Vector3(0, 0, 4)
+	var spread := 0.0
+	if not pts.is_empty():
+		focus = Vector3.ZERO
+		for q in pts:
+			focus += q
+		focus /= float(pts.size())
+		for q in pts:
+			spread = maxf(spread, q.distance_to(focus))
+	spread = minf(spread, 26.0)
+	var target := focus + Vector3(0, 13.0 + spread * 1.0, 11.0 + spread * 0.8)
 	cam_pos = cam_pos.lerp(target, minf(1.0, 4.0 * delta))
 	shake = maxf(0.0, shake - delta * 2.0)
 	var off := Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), 0) * shake * 0.4
@@ -789,6 +977,7 @@ func _update_cam(delta: float) -> void:
 
 func _update_ui(delta: float) -> void:
 	lbl_info.text = "ENTREGADO %d / %d      Jugadores: %d" % [delivered, TARGET_VALUE, players.size()]
+	_update_roster()
 	var tl := maxf(0.0, time_left)
 	lbl_time.text = "%d:%02d" % [int(tl) / 60, int(tl) % 60]
 	msg_t -= delta
@@ -803,11 +992,12 @@ func _update_ui(delta: float) -> void:
 
 
 # ============================================================ bot y pruebas
-func _bot_input() -> Dictionary:
+func _bot_input(slot: int) -> Dictionary:
 	var out := {"move": Vector2.ZERO, "jump": false, "grab": false, "shove": false}
-	if not players.has(my_slot):
+	if not players.has(slot):
 		return out
-	var me: Vector3 = (players[my_slot] as Pl).body.node.global_position
+	var bp: Pl = players[slot]
+	var me: Vector3 = bp.body.node.global_position
 	var zone := AABB(ZONE_CENTER - ZONE_HALF, ZONE_HALF * 2.0)
 	var best: Body = null
 	var bd := 1e9
@@ -822,10 +1012,10 @@ func _bot_input() -> Dictionary:
 	if best == null:
 		return out
 	var goal := Vector3.ZERO
-	if bd > 2.3 and bot_grab_hold <= 0.0:
+	if bd > 2.3 and bp.bgrab <= 0.0:
 		goal = best.node.global_position
 	else:
-		bot_grab_hold = 3.0 if bd <= 2.6 else maxf(0.0, bot_grab_hold - get_physics_process_delta_time())
+		bp.bgrab = 3.0 if bd <= 2.6 else maxf(0.0, bp.bgrab - get_physics_process_delta_time())
 		out["grab"] = true
 		goal = Vector3(0, 0, me.z - 8.0)
 		if me.z < -46.0:
@@ -837,9 +1027,9 @@ func _bot_input() -> Dictionary:
 	if dv.length() > 0.3:
 		var d2 := dv.normalized()
 		out["move"] = Vector2(d2.x, d2.z)
-	bot_jump_t -= get_physics_process_delta_time()
-	if bot_jump_t <= 0.0:
-		bot_jump_t = 1.6
+	bp.bjump -= get_physics_process_delta_time()
+	if bp.bjump <= 0.0:
+		bp.bjump = 1.6 + float(slot) * 0.3
 		out["jump"] = true
 	return out
 
@@ -861,4 +1051,73 @@ func _finish_test() -> void:
 		pos += " %s(%.1f,%.1f,%.1f)" % [b.label.left(3), b.node.global_position.x, b.node.global_position.y, b.node.global_position.z]
 	print(line)
 	print("AUTOTEST ", role, " items:", pos)
+	get_tree().quit()
+
+
+func _update_roster() -> void:
+	var lines: Array[String] = []
+	for slot in 4:
+		if not players.has(slot):
+			continue
+		var p: Pl = players[slot]
+		var who := "Online" if not p.local else _device_name(p.device)
+		if p.lost:
+			who += "  ¡SIN CONEXIÓN!"
+		lines.append("J%d  %s" % [slot + 1, who])
+	lbl_roster.text = "\n".join(lines)
+	lbl_join.visible = multiplayer.is_server() and players.size() < 4 and not bot
+	lbl_join.text = "¿Quieres jugar? ESPACIO = teclado 1 · ENTER = teclado 2 · A = mando      (salir: F1 / F2 / botón Atrás)"
+
+
+## Prueba de la asignacion de dispositivos (sin mandos reales): --devtest
+func _run_devtest() -> void:
+	var fails: Array[String] = []
+	var check := func(name: String, got: Variant, want: Variant) -> void:
+		if got != want:
+			fails.append("%s: obtenido %s, esperado %s" % [name, got, want])
+	check.call("kbA", _request_join(DEV_KB_A), "unido")
+	check.call("kbA otra vez", _request_join(DEV_KB_A), "ya")
+	check.call("mando0", _request_join(0), "unido")
+	check.call("mando0 otra vez", _request_join(0), "ya")
+	check.call("tecla ENTER real", _slot_of_device(DEV_KB_B), -1)
+	var ev := InputEventKey.new()
+	ev.physical_keycode = KEY_ENTER
+	ev.keycode = KEY_ENTER
+	ev.pressed = true
+	Input.parse_input_event(ev)
+	var jb := InputEventJoypadButton.new()
+	jb.device = 3
+	jb.button_index = JOY_BUTTON_A
+	jb.pressed = true
+	Input.parse_input_event(jb)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check.call("evento ENTER -> teclado 2", _slot_of_device(DEV_KB_B) >= 0, true)
+	check.call("evento A mando 3", _slot_of_device(3) >= 0, true)
+	check.call("lleno (4)", _request_join(DEV_KB_B), "ya")
+	check.call("5to mando", _request_join(9), "llena")
+	var s3 := _slot_of_device(3)
+	_on_joy_changed(3, false)
+	check.call("mando 3 perdido", (players[s3] as Pl).lost, true)
+	check.call("entrada de jugador sin mando", _input_for(players[s3])["move"], Vector2.ZERO)
+	_on_joy_changed(3, true)
+	check.call("mando 3 vuelve", (players[s3] as Pl).lost, false)
+	_on_joy_changed(3, false)
+	check.call("otro mando ocupa el hueco", _request_join(7), "reasignado")
+	check.call("mando 7 es de J%d" % (s3 + 1), _slot_of_device(7), s3)
+	check.call("mando 3 ya no esta", _slot_of_device(3), -1)
+	check.call("salir mando 0", _request_leave(0), true)
+	check.call("salir mando 0 otra vez", _request_leave(0), false)
+	check.call("hueco liberado", _request_join(11), "unido")
+	check.call("jugadores totales", players.size(), 4)
+	var ids: Dictionary = {}
+	for s in players:
+		var p: Pl = players[s]
+		ids[p.device] = true
+	check.call("dispositivos sin duplicar", ids.size(), 4)
+	if fails.is_empty():
+		print("DEVTEST OK: asignación de teclado/mandos correcta")
+	else:
+		for f in fails:
+			print("DEVTEST FALLO ", f)
 	get_tree().quit()
