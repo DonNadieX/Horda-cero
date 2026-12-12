@@ -23,7 +23,7 @@ jobs:
             mkdir -p proyecto
             unzip -q -o "$ZIP" -d proyecto
           fi
-          GODOT_FILE=$(find . -name project.godot -not -path "./.git/*" | head -n 1)
+          GODOT_FILE=$(find ./proyecto -name project.godot 2>/dev/null | head -n 1)
           if [ -z "$GODOT_FILE" ]; then
             echo "No se encontro project.godot"
             exit 1

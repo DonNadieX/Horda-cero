@@ -1,0 +1,54 @@
+# Compila "Horda Cero: Refugio" para PC (Windows y Linux).
+# Los ejecutables aparecen en Actions > ultima ejecucion > Artifacts.
+name: Refugio PC
+
+on:
+  push:
+    paths:
+      - "refugio/**"
+      - ".github/workflows/refugio-pc.yml"
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  pruebas-y-exportacion:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descargar Godot y plantillas de exportacion
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          wget -q "$BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          wget -q "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -d godot_bin
+          mv godot_bin/Godot_v*_linux.x86_64 "$HOME/godot"
+          chmod +x "$HOME/godot"
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -d tpl
+          mv tpl/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+
+      - name: Importar y probar
+        working-directory: refugio
+        run: |
+          "$HOME/godot" --headless --import
+          GODOT="$HOME/godot" ./tools/test.sh
+
+      - name: Exportar Windows y Linux
+        working-directory: refugio
+        run: |
+          mkdir -p build/windows build/linux
+          "$HOME/godot" --headless --export-release "Windows" build/windows/HordaCeroRefugio.exe
+          "$HOME/godot" --headless --export-release "Linux" build/linux/HordaCeroRefugio.x86_64
+          chmod +x build/linux/HordaCeroRefugio.x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HordaCeroRefugio-windows
+          path: refugio/build/windows/HordaCeroRefugio.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HordaCeroRefugio-linux
+          path: refugio/build/linux/HordaCeroRefugio.x86_64

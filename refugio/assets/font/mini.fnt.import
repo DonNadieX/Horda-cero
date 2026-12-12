@@ -1,0 +1,17 @@
+[remap]
+
+importer="font_data_bmfont"
+type="FontFile"
+uid="uid://dbrkmetju5817"
+path="res://.godot/imported/mini.fnt-2ca49cbf43ea7a7f5b3c00e8cf0a3a62.fontdata"
+
+[deps]
+
+source_file="res://assets/font/mini.fnt"
+dest_files=["res://.godot/imported/mini.fnt-2ca49cbf43ea7a7f5b3c00e8cf0a3a62.fontdata"]
+
+[params]
+
+fallbacks=[]
+compress=true
+scaling_mode=2
