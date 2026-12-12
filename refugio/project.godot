@@ -1,0 +1,48 @@
+; Archivo de configuracion de Godot. No lo edites a mano salvo que sepas lo que haces.
+
+config_version=5
+
+[application]
+
+config/name="Horda Cero: Refugio"
+config/description="Prototipo 2D de defensa de refugio contra hordas de zombis (PC)."
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+run/max_fps=144
+
+[autoload]
+
+Game="*res://scripts/game.gd"
+Fx="*res://scripts/fx.gd"
+Sfx="*res://scripts/sfx.gd"
+
+[display]
+
+window/size/viewport_width=320
+window/size/viewport_height=180
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="viewport"
+window/stretch/scale_mode="integer"
+window/vsync/vsync_mode=1
+
+[input_devices]
+
+pointing/emulate_touch_from_mouse=false
+
+[layer_names]
+
+2d_physics/layer_1="solido"
+2d_physics/layer_2="jugador"
+2d_physics/layer_3="zombi"
+2d_physics/layer_4="barril"
+2d_physics/layer_5="estructura"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/canvas_textures/default_texture_filter=0
+environment/defaults/default_clear_color=Color(0.05, 0.05, 0.07, 1)
+2d/snap/snap_2d_transforms_to_pixel=true
+2d/snap/snap_2d_vertices_to_pixel=true
