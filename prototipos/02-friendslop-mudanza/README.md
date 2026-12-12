@@ -10,9 +10,10 @@ Controles (cada jugador local elige su dispositivo al unirse):
 - Mando: stick o cruceta · A saltar · X / RB / gatillo derecho agarrar · B / LB empujón
 - R (anfitrión) repite la partida.
 
-Multijugador local (misma pantalla, una sola cámara que encuadra a todos): tras CREAR PARTIDA, cada jugador pulsa
-ESPACIO (teclado 1), ENTER (teclado 2) o A/Start en su mando para unirse; hasta 4 en total. Salir: F1 / F2 / botón Atrás.
-Si un mando se desconecta, su jugador se queda quieto y avisa; al reconectarlo (o pulsando A en otro mando) lo recupera.
+Multijugador local (misma pantalla, una sola cámara que encuadra a todos): tras CREAR PARTIDA, cada jugador solo tiene que usar
+su dispositivo (tecla WASD o flechas, o cualquier botón / el stick de un mando). El primer dispositivo que se use es J1, el
+siguiente distinto es J2, y así hasta 4, sea teclado o mando. Salir para cambiar de dispositivo: F1 / F2 / botón Atrás.
+Si un mando se desconecta, su jugador se queda quieto y avisa; al reconectarlo (o usando otro mando) lo recupera.
 Los amigos online se unen además a la misma partida. Un cliente remoto controla un solo jugador (teclado y mandos mezclados).
 
 Jugar: abrir con Godot 4.7, F5. Uno pulsa CREAR PARTIDA (también sirve para jugar solo), los demás UNIRSE con su IP.

@@ -445,8 +445,8 @@ func _build_ui() -> void:
 	lbl_end.size = Vector2(1280, 300)
 	lbl_end.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl_roster = _label(Vector2(900, 12), 20)
-	lbl_join = _label(Vector2(0, 600), 22)
-	lbl_join.size = Vector2(1280, 30)
+	lbl_join = _label(Vector2(0, 560), 20)
+	lbl_join.size = Vector2(1280, 60)
 	lbl_join.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var help := _label(Vector2(16, 630), 16)
 	help.text = "Teclado 1: WASD · ESPACIO saltar · E/clic agarrar · F empujón    Teclado 2: flechas · , saltar · . agarrar · / empujón    Mando: stick · A saltar · X/RB agarrar · B empujón"
@@ -462,7 +462,7 @@ func _build_ui() -> void:
 	title.size = Vector2(1280, 80)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var sub := _label(Vector2(0, 200), 24, menu)
-	sub.text = "Cargad los muebles hasta el camión. Los pesados necesitan a varios.\nJugadores locales: tras crear la partida, ESPACIO = teclado 1 · ENTER = teclado 2 · A = mando"
+	sub.text = "Cargad los muebles hasta el camión. Los pesados necesitan a varios.\nJugadores locales: tras crear la partida, cada uno pulsa una tecla (WASD o flechas) o un botón de su mando.\nEl primer dispositivo que uses es J1, el siguiente que detecte es J2, y así."
 	sub.size = Vector2(1280, 80)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var hb := Button.new()
@@ -617,7 +617,6 @@ func _request_join(dev: int) -> String:
 				_refresh_tags()
 				return "reasignado"
 	if _add_local(dev, false) < 0:
-		_toast("La partida está llena (4 jugadores)")
 		return "llena"
 	return "unido"
 
@@ -646,21 +645,57 @@ func _on_joy_changed(device: int, connected: bool) -> void:
 	_refresh_tags()
 
 
+const KEYS_A := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_E, KEY_F]
+const KEYS_B := [KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_COMMA, KEY_PERIOD, KEY_SLASH]
+const NO_DEVICE := -100
+
+var last_input_txt: String = "(aún no he recibido ninguna tecla ni botón)"
+var full_toast_t: float = -10.0
+
+
+## Dispositivo "reclamable" que origina un evento, o NO_DEVICE. El PRIMER dispositivo que se
+## usa pasa a ser J1, el SIGUIENTE distinto pasa a ser J2, etc. (teclado o mando, da igual).
+func _device_from_event(ev: InputEvent) -> int:
+	if ev is InputEventKey:
+		var k := ev as InputEventKey
+		if not k.pressed or k.echo:
+			return NO_DEVICE
+		if k.physical_keycode in KEYS_A:
+			return DEV_KB_A
+		if k.physical_keycode in KEYS_B:
+			return DEV_KB_B
+	elif ev is InputEventJoypadButton:
+		var jb := ev as InputEventJoypadButton
+		if jb.pressed and jb.button_index != JOY_BUTTON_BACK:
+			return jb.device
+	elif ev is InputEventJoypadMotion:
+		var jm := ev as InputEventJoypadMotion
+		if absf(jm.axis_value) > 0.6 and (jm.axis == JOY_AXIS_LEFT_X or jm.axis == JOY_AXIS_LEFT_Y or jm.axis == JOY_AXIS_TRIGGER_RIGHT or jm.axis == JOY_AXIS_TRIGGER_LEFT):
+			return jm.device
+	return NO_DEVICE
+
+
 func _input(ev: InputEvent) -> void:
+	if ev is InputEventKey and (ev as InputEventKey).pressed and not (ev as InputEventKey).echo:
+		last_input_txt = "Teclado: " + OS.get_keycode_string((ev as InputEventKey).physical_keycode)
+	elif ev is InputEventJoypadButton and (ev as InputEventJoypadButton).pressed:
+		last_input_txt = "Mando %d: botón %d" % [(ev as InputEventJoypadButton).device, (ev as InputEventJoypadButton).button_index]
 	if not world_built or not multiplayer.is_server():
 		return
-	if ev is InputEventKey and ev.pressed and not ev.echo:
+	# salir de la partida local (para cambiar de dispositivo)
+	if ev is InputEventKey and (ev as InputEventKey).pressed and not (ev as InputEventKey).echo:
 		match (ev as InputEventKey).physical_keycode:
-			KEY_SPACE: _request_join(DEV_KB_A)
-			KEY_ENTER, KEY_KP_ENTER: _request_join(DEV_KB_B)
 			KEY_F1: _request_leave(DEV_KB_A)
 			KEY_F2: _request_leave(DEV_KB_B)
-	elif ev is InputEventJoypadButton and ev.pressed:
-		var jb := ev as InputEventJoypadButton
-		if jb.button_index == JOY_BUTTON_A or jb.button_index == JOY_BUTTON_START:
-			_request_join(jb.device)
-		elif jb.button_index == JOY_BUTTON_BACK:
-			_request_leave(jb.device)
+	elif ev is InputEventJoypadButton and (ev as InputEventJoypadButton).pressed and (ev as InputEventJoypadButton).button_index == JOY_BUTTON_BACK:
+		_request_leave((ev as InputEventJoypadButton).device)
+		return
+	var dev := _device_from_event(ev)
+	if dev != NO_DEVICE:
+		var r := _request_join(dev)
+		if r == "llena" and run_t - full_toast_t > 2.0:
+			full_toast_t = run_t
+			_toast("La partida está llena (4 jugadores)")
 
 
 func _refresh_tags() -> void:
@@ -1066,7 +1101,8 @@ func _update_roster() -> void:
 		lines.append("J%d  %s" % [slot + 1, who])
 	lbl_roster.text = "\n".join(lines)
 	lbl_join.visible = multiplayer.is_server() and players.size() < 4 and not bot
-	lbl_join.text = "¿Quieres jugar? ESPACIO = teclado 1 · ENTER = teclado 2 · A = mando      (salir: F1 / F2 / botón Atrás)"
+	var free := 4 - players.size()
+	lbl_join.text = "¿Quieres jugar? Usa cualquier tecla (WASD / flechas) o botón de mando: el primer dispositivo es J1, el siguiente J2...   [hay %d hueco(s)]\nÚltima entrada detectada: %s      Mandos conectados: %d      (salir: F1 / F2 / botón Atrás)" % [free, last_input_txt, Input.get_connected_joypads().size()]
 
 
 ## Prueba de la asignacion de dispositivos (sin mandos reales): --devtest
@@ -1079,22 +1115,22 @@ func _run_devtest() -> void:
 	check.call("kbA otra vez", _request_join(DEV_KB_A), "ya")
 	check.call("mando0", _request_join(0), "unido")
 	check.call("mando0 otra vez", _request_join(0), "ya")
-	check.call("tecla ENTER real", _slot_of_device(DEV_KB_B), -1)
+	check.call("flechas antes de pulsar", _slot_of_device(DEV_KB_B), -1)
 	var ev := InputEventKey.new()
-	ev.physical_keycode = KEY_ENTER
-	ev.keycode = KEY_ENTER
+	ev.physical_keycode = KEY_UP
+	ev.keycode = KEY_UP
 	ev.pressed = true
 	Input.parse_input_event(ev)
-	var jb := InputEventJoypadButton.new()
+	var jb := InputEventJoypadMotion.new()
 	jb.device = 3
-	jb.button_index = JOY_BUTTON_A
-	jb.pressed = true
+	jb.axis = JOY_AXIS_LEFT_X
+	jb.axis_value = 0.9
 	Input.parse_input_event(jb)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	check.call("evento ENTER -> teclado 2", _slot_of_device(DEV_KB_B) >= 0, true)
-	check.call("evento A mando 3", _slot_of_device(3) >= 0, true)
-	check.call("lleno (4)", _request_join(DEV_KB_B), "ya")
+	check.call("evento flecha -> teclado 2", _slot_of_device(DEV_KB_B) >= 0, true)
+	check.call("evento stick mando 3", _slot_of_device(3) >= 0, true)
+	check.call("teclado 2 ya unido", _request_join(DEV_KB_B), "ya")
 	check.call("5to mando", _request_join(9), "llena")
 	var s3 := _slot_of_device(3)
 	_on_joy_changed(3, false)
@@ -1115,6 +1151,87 @@ func _run_devtest() -> void:
 		var p: Pl = players[s]
 		ids[p.device] = true
 	check.call("dispositivos sin duplicar", ids.size(), 4)
+	# --- escenarios del orden J1/J2 (se reinicia la sala)
+	for s in players.keys():
+		_remove_player(s)
+	var order: Array = []
+	_request_join(5)
+	_request_join(DEV_KB_A)
+	_request_join(DEV_KB_B)
+	for s in 4:
+		if players.has(s):
+			order.append((players[s] as Pl).device)
+	check.call("orden mando-primero: J1=mando 5, J2=teclado 1, J3=teclado 2", order, [5, DEV_KB_A, DEV_KB_B])
+	for s in players.keys():
+		_remove_player(s)
+	order.clear()
+	_request_join(DEV_KB_B)
+	_request_join(4)
+	for s in 4:
+		if players.has(s):
+			order.append((players[s] as Pl).device)
+	check.call("orden flechas-primero: J1=teclado 2, J2=mando 4", order, [DEV_KB_B, 4])
+	# --- movimiento simultaneo e independiente de dos teclados (eventos reales de tecla mantenida)
+	for s in players.keys():
+		_remove_player(s)
+	await get_tree().physics_frame
+	var kd := InputEventKey.new()
+	kd.physical_keycode = KEY_D
+	kd.keycode = KEY_D
+	kd.pressed = true
+	Input.parse_input_event(kd)
+	var kl := InputEventKey.new()
+	kl.physical_keycode = KEY_LEFT
+	kl.keycode = KEY_LEFT
+	kl.pressed = true
+	Input.parse_input_event(kl)
+	for i in 90:
+		await get_tree().physics_frame
+	var sa := _slot_of_device(DEV_KB_A)
+	var sb := _slot_of_device(DEV_KB_B)
+	check.call("D unio al teclado 1", sa >= 0, true)
+	check.call("flecha izquierda unio al teclado 2", sb >= 0, true)
+	if sa >= 0 and sb >= 0:
+		var xa: float = (players[sa] as Pl).body.node.global_position.x
+		var xb: float = (players[sb] as Pl).body.node.global_position.x
+		var ha: float = (players[sa] as Pl).body.home.origin.x
+		var hb: float = (players[sb] as Pl).body.home.origin.x
+		check.call("J1 (D) avanza a la derecha", xa > ha + 0.8, true)
+		check.call("J2 (flecha izq.) avanza a la izquierda", xb < hb - 0.8, true)
+		print("DEVTEST movimiento: J1 dx=%.2f  J2 dx=%.2f" % [xa - ha, xb - hb])
+	kd.pressed = false
+	kl.pressed = false
+	Input.parse_input_event(kd)
+	Input.parse_input_event(kl)
+	# --- escenario pedido: primero un mando (J1), luego el teclado (J2), moviendose a la vez
+	for s in players.keys():
+		_remove_player(s)
+	await get_tree().physics_frame
+	var pm := InputEventJoypadMotion.new()
+	pm.device = 3
+	pm.axis = JOY_AXIS_LEFT_Y
+	pm.axis_value = 1.0
+	Input.parse_input_event(pm)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	kd.pressed = true
+	Input.parse_input_event(kd)
+	for i in 90:
+		await get_tree().physics_frame
+	check.call("mando primero = J1 (hueco 0)", _slot_of_device(3), 0)
+	check.call("teclado despues = J2 (hueco 1)", _slot_of_device(DEV_KB_A), 1)
+	if players.has(0) and players.has(1):
+		var p1: Vector3 = (players[0] as Pl).body.node.global_position
+		var p2: Vector3 = (players[1] as Pl).body.node.global_position
+		var h1: Vector3 = (players[0] as Pl).body.home.origin
+		var h2: Vector3 = (players[1] as Pl).body.home.origin
+		check.call("J1 (stick abajo) se mueve en Z", p1.z > h1.z + 0.8 or p1.z >= 11.0, true)
+		check.call("J2 (tecla D) se mueve en X", p2.x > h2.x + 0.8, true)
+		print("DEVTEST mando+teclado: J1 dz=%.2f  J2 dx=%.2f" % [p1.z - h1.z, p2.x - h2.x])
+	pm.axis_value = 0.0
+	Input.parse_input_event(pm)
+	kd.pressed = false
+	Input.parse_input_event(kd)
 	if fails.is_empty():
 		print("DEVTEST OK: asignación de teclado/mandos correcta")
 	else:
